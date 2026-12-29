@@ -60,7 +60,7 @@
   </style>
 </head>
 <body>
-  <canvas id="game" tabindex="0" role="application" aria-label="Sky Hop airplane game. Tap to avoid the rocky islands and flying birds."></canvas>
+  <canvas id="game" tabindex="0" role="application" aria-label="Sky Hop airplane game. Tap to collect coins and avoid rocky islands and flying birds."></canvas>
   <p id="announcement" class="sr-only" aria-live="polite">Sky Hop. Tap anywhere to start and hop.</p>
   <script>
     (() => {
@@ -71,7 +71,10 @@
       const announcement = document.querySelector("#announcement");
       const plane = { x: 0, height: 0, velocity: 0 };
       const obstacles = [];
+      const coins = [];
       const clouds = [];
+      const silverNames = ["Fiene", "Gijs", "Eef"];
+      const coinRadius = 24;
       const jumpVelocity = 560;
       const gravity = 1450;
       let width = 0;
@@ -79,13 +82,17 @@
       let groundY = 0;
       let state = "ready";
       let score = 0;
+      let coinPoints = 0;
       let best = 0;
       let elapsed = 0;
       let lastFrame = 0;
       let spawnIn = 1.15;
       let spawnCount = 0;
+      let coinSpawnIn = 1.5;
       let cloudDrift = 0;
       let animationFrame = 0;
+      let audioContext;
+      let audioUnavailable = false;
 
       try {
         best = Number(localStorage.getItem("sky-hop-best")) || 0;
@@ -120,21 +127,78 @@
       function startGame() {
         state = "playing";
         score = 0;
+        coinPoints = 0;
         elapsed = 0;
         spawnIn = 1.05;
         spawnCount = 0;
+        coinSpawnIn = 1.5;
         obstacles.length = 0;
+        coins.length = 0;
         plane.height = 0;
         plane.velocity = 0;
-        announcement.textContent = "Flight started. Tap to avoid the rocky islands and flying birds.";
+        announcement.textContent = "Flight started. Collect coins and avoid the rocky islands and flying birds.";
       }
 
       function hop() {
         plane.velocity = jumpVelocity;
       }
 
+      function enableAudio() {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) {
+          if (!audioUnavailable) {
+            console.warn("Coin sounds are unavailable in this browser.");
+            audioUnavailable = true;
+          }
+          return;
+        }
+
+        try {
+          if (!audioContext) {
+            audioContext = new AudioContext();
+          }
+          if (audioContext.state === "suspended") {
+            audioContext.resume().catch(error => console.warn("Could not enable coin sounds:", error));
+          }
+        } catch (error) {
+          console.warn("Could not enable coin sounds:", error);
+        }
+      }
+
+      function playCoinSound() {
+        if (!audioContext || audioContext.state !== "running") {
+          console.warn("Could not play coin sound: audio is unavailable or suspended.");
+          return;
+        }
+
+        try {
+          const start = audioContext.currentTime;
+          for (const [index, frequency] of [1047, 1319].entries()) {
+            const noteStart = start + index * 0.1;
+            const oscillator = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            oscillator.type = "sine";
+            oscillator.frequency.setValueAtTime(frequency, noteStart);
+            gain.gain.setValueAtTime(0.0001, noteStart);
+            gain.gain.exponentialRampToValueAtTime(0.12, noteStart + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.18);
+            oscillator.connect(gain);
+            gain.connect(audioContext.destination);
+            oscillator.addEventListener("ended", () => {
+              oscillator.disconnect();
+              gain.disconnect();
+            }, { once: true });
+            oscillator.start(noteStart);
+            oscillator.stop(noteStart + 0.18);
+          }
+        } catch (error) {
+          console.warn("Could not play coin sound:", error);
+        }
+      }
+
       function handleTap(event) {
         event.preventDefault();
+        enableAudio();
         if (state === "ready" || state === "over") {
           startGame();
         }
@@ -145,6 +209,7 @@
       function handleKey(event) {
         if (event.code === "Space" || event.code === "ArrowUp" || event.code === "Enter") {
           event.preventDefault();
+          enableAudio();
           if (state === "ready" || state === "over") {
             startGame();
           }
@@ -160,7 +225,7 @@
         } catch {
           // The current run still works when browser storage is unavailable.
         }
-        announcement.textContent = `Flight over. Score ${score}. Best ${best}. Tap to fly again.`;
+        announcement.textContent = `Flight over. ${score} island${score === 1 ? "" : "s"}, ${coinPoints} coin point${coinPoints === 1 ? "" : "s"}. Best ${best} islands. Tap to fly again.`;
       }
 
       function addObstacle() {
@@ -188,8 +253,21 @@
         spawnIn = 1.05 + Math.random() * 0.42;
       }
 
-      function birdY(bird) {
-        return groundY - Math.min(bird.altitude, Math.max(25, groundY - 18));
+      function altitudeY(item) {
+        return groundY - Math.min(item.altitude, Math.max(25, groundY - 18));
+      }
+
+      function addCoin() {
+        const gold = Math.random() < 1 / 6;
+        const maxAltitude = Math.max(50, Math.min(250, groundY - coinRadius - 5));
+        const minAltitude = Math.min(80, maxAltitude);
+        coins.push({
+          x: width + coinRadius,
+          altitude: minAltitude + Math.random() * (maxAltitude - minAltitude),
+          name: gold ? "Willem" : silverNames[Math.floor(Math.random() * silverNames.length)],
+          value: gold ? 5 : 1
+        });
+        coinSpawnIn = 2 + Math.random();
       }
 
       function update(delta) {
@@ -215,6 +293,10 @@
         if (spawnIn <= 0) {
           addObstacle();
         }
+        coinSpawnIn -= delta;
+        if (coinSpawnIn <= 0) {
+          addCoin();
+        }
 
         const planeRect = {
           left: plane.x - 25,
@@ -226,8 +308,8 @@
         for (let index = obstacles.length - 1; index >= 0; index -= 1) {
           const obstacle = obstacles[index];
           obstacle.x -= speed * delta;
-          const obstacleTop = obstacle.type === "bird" ? birdY(obstacle) - 10 : groundY - obstacle.height + 4;
-          const obstacleBottom = obstacle.type === "bird" ? birdY(obstacle) + 10 : groundY;
+          const obstacleTop = obstacle.type === "bird" ? altitudeY(obstacle) - 10 : groundY - obstacle.height + 4;
+          const obstacleBottom = obstacle.type === "bird" ? altitudeY(obstacle) + 10 : groundY;
           const overlaps = planeRect.right > obstacle.x + 5
             && planeRect.left < obstacle.x + obstacle.width - 5
             && planeRect.bottom > obstacleTop
@@ -235,7 +317,7 @@
 
           if (overlaps) {
             endGame();
-            break;
+            return;
           }
 
           if (obstacle.type === "island" && !obstacle.counted && obstacle.x + obstacle.width < plane.x - 24) {
@@ -245,6 +327,25 @@
           }
           if (obstacle.x + obstacle.width < -5) {
             obstacles.splice(index, 1);
+          }
+        }
+
+        for (let index = coins.length - 1; index >= 0; index -= 1) {
+          const coin = coins[index];
+          coin.x -= speed * delta;
+          const y = altitudeY(coin);
+          const overlaps = planeRect.right > coin.x - coinRadius
+            && planeRect.left < coin.x + coinRadius
+            && planeRect.bottom > y - coinRadius
+            && planeRect.top < y + coinRadius;
+
+          if (overlaps) {
+            coinPoints += coin.value;
+            coins.splice(index, 1);
+            announcement.textContent = `${coin.name} coin collected. ${coinPoints} coin point${coinPoints === 1 ? "" : "s"}.`;
+            playCoinSound();
+          } else if (coin.x + coinRadius < 0) {
+            coins.splice(index, 1);
           }
         }
       }
@@ -368,7 +469,7 @@
 
       function drawBird(bird) {
         const x = bird.x + bird.width / 2;
-        const y = birdY(bird);
+        const y = altitudeY(bird);
         const wingHeight = 6 + Math.sin(elapsed * 12) * 5;
 
         context.fillStyle = "#426475";
@@ -394,6 +495,39 @@
         context.fill();
       }
 
+      function drawCoin(coin) {
+        const y = altitudeY(coin);
+        const gold = coin.value === 5;
+
+        context.save();
+        context.fillStyle = gold ? "#f8ca49" : "#cbd8de";
+        context.strokeStyle = gold ? "#c78a21" : "#8199a4";
+        context.lineWidth = 3;
+        context.beginPath();
+        context.arc(coin.x, y, coinRadius - 2, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+
+        context.fillStyle = gold ? "#765219" : "#385666";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.font = "700 10px system-ui, sans-serif";
+        context.fillText(coin.name, coin.x, y);
+
+        if (gold) {
+          const shine = 3 + (Math.sin(elapsed * 6) + 1) * 2;
+          context.strokeStyle = "#fff8d5";
+          context.lineWidth = 2;
+          context.beginPath();
+          context.moveTo(coin.x + 14 - shine, y - 15);
+          context.lineTo(coin.x + 14 + shine, y - 15);
+          context.moveTo(coin.x + 14, y - 15 - shine);
+          context.lineTo(coin.x + 14, y - 15 + shine);
+          context.stroke();
+        }
+        context.restore();
+      }
+
       function drawHud() {
         const top = Math.max(46, window.visualViewport ? window.visualViewport.offsetTop + 20 : 20);
         context.fillStyle = "rgba(255, 255, 255, 0.7)";
@@ -409,10 +543,21 @@
         context.font = "800 25px system-ui, sans-serif";
         context.fillText(String(score).padStart(2, "0"), 30, top + 49);
 
+        context.fillStyle = "rgba(255, 255, 255, 0.7)";
+        context.beginPath();
+        context.roundRect(16, top + 70, 112, 62, 18);
+        context.fill();
+        context.fillStyle = "#45677b";
+        context.font = "700 11px system-ui, sans-serif";
+        context.fillText("COIN POINTS", 31, top + 92);
+        context.fillStyle = "#17364b";
+        context.font = "800 25px system-ui, sans-serif";
+        context.fillText(String(coinPoints).padStart(2, "0"), 30, top + 119);
+
         context.textAlign = "right";
         context.fillStyle = "rgba(255, 255, 255, 0.82)";
         context.font = "700 13px system-ui, sans-serif";
-        context.fillText(`BEST  ${String(best).padStart(2, "0")}`, width - 20, top + 20);
+        context.fillText(`BEST ISLANDS  ${String(best).padStart(2, "0")}`, width - 20, top + 20);
       }
 
       function drawOverlay(title, subtitle, hint) {
@@ -436,10 +581,10 @@
         context.fillText(title, width / 2, panelY + 100);
         context.fillStyle = "#557487";
         context.font = "600 15px system-ui, sans-serif";
-        context.fillText(subtitle, width / 2, panelY + 131);
+        context.fillText(subtitle, width / 2, panelY + 131, panelWidth - 24);
         context.fillStyle = "#e66d50";
         context.font = "800 14px system-ui, sans-serif";
-        context.fillText(hint, width / 2, panelY + 171);
+        context.fillText(hint, width / 2, panelY + 171, panelWidth - 24);
       }
 
       function draw() {
@@ -490,6 +635,10 @@
           context.fillRect(x, groundY + 24, 25, 4);
         }
 
+        for (const coin of coins) {
+          drawCoin(coin);
+        }
+
         for (const obstacle of obstacles) {
           if (obstacle.type === "bird") {
             drawBird(obstacle);
@@ -503,10 +652,10 @@
         if (state === "playing") {
           drawHud();
         } else if (state === "ready") {
-          drawOverlay("SKY HOP", "Avoid the islands and birds", "TAP ANYWHERE TO FLY");
+          drawOverlay("SKY HOP", "Collect coins and avoid obstacles", "TAP ANYWHERE TO FLY");
         } else {
           drawHud();
-          drawOverlay("NICE FLIGHT!", `You cleared ${score} island${score === 1 ? "" : "s"}`, `BEST ${best}  ·  TAP TO TRY AGAIN`);
+          drawOverlay("NICE FLIGHT!", `Coins: ${coinPoints} points · Islands: ${score}`, `BEST ISLANDS ${best}  ·  TAP TO TRY AGAIN`);
         }
       }
 

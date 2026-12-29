@@ -128,9 +128,7 @@
       }
 
       function hop() {
-        if (plane.height <= 0.5) {
-          plane.velocity = jumpVelocity;
-        }
+        plane.velocity = jumpVelocity;
       }
 
       function handleTap(event) {
@@ -184,9 +182,13 @@
         cloudDrift += delta * (170 + Math.min(elapsed * 2, 100));
         plane.velocity -= gravity * delta;
         plane.height += plane.velocity * delta;
+        const maxHeight = Math.max(0, groundY - 35 - 24);
         if (plane.height < 0) {
           plane.height = 0;
           plane.velocity = 0;
+        } else if (plane.height > maxHeight) {
+          plane.height = maxHeight;
+          plane.velocity = Math.min(plane.velocity, 0);
         }
 
         const speed = 230 + Math.min(elapsed * 3, 125);

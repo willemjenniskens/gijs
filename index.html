@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#9bdcf5">
+  <title>Sky Hop — A Tiny Flight Game</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #9bdcf5;
+      color: #17364b;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      margin: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    body {
+      min-height: 100%;
+      min-height: 100dvh;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      outline: none;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game" tabindex="0" role="application" aria-label="Sky Hop airplane game. Tap to hop over the rocky islands."></canvas>
+  <p id="announcement" class="sr-only" aria-live="polite">Sky Hop. Tap anywhere to start and hop.</p>
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.querySelector("#game");
+      const context = canvas.getContext("2d");
+      const announcement = document.querySelector("#announcement");
+      const plane = { x: 0, height: 0, velocity: 0 };
+      const obstacles = [];
+      const clouds = [];
+      const jumpVelocity = 560;
+      const gravity = 1450;
+      let width = 0;
+      let height = 0;
+      let groundY = 0;
+      let state = "ready";
+      let score = 0;
+      let best = 0;
+      let elapsed = 0;
+      let lastFrame = 0;
+      let spawnIn = 1.15;
+      let cloudDrift = 0;
+      let animationFrame = 0;
+
+      try {
+        best = Number(localStorage.getItem("sky-hop-best")) || 0;
+      } catch {
+        best = 0;
+      }
+
+      function resize() {
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = Math.round(width * ratio);
+        canvas.height = Math.round(height * ratio);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        groundY = height - Math.max(70, height * 0.13);
+        plane.x = Math.max(62, width * 0.23);
+        draw();
+      }
+
+      function makeClouds() {
+        clouds.length = 0;
+        for (let index = 0; index < 8; index += 1) {
+          clouds.push({
+            x: Math.random() * Math.max(width, 1),
+            y: height * (0.12 + Math.random() * 0.48),
+            size: 16 + Math.random() * 28,
+            speed: 0.18 + Math.random() * 0.24
+          });
+        }
+      }
+
+      function startGame() {
+        state = "playing";
+        score = 0;
+        elapsed = 0;
+        spawnIn = 1.05;
+        obstacles.length = 0;
+        plane.height = 0;
+        plane.velocity = 0;
+        announcement.textContent = "Flight started. Tap to hop over the rocky islands.";
+      }
+
+      function hop() {
+        if (plane.height <= 0.5) {
+          plane.velocity = jumpVelocity;
+        }
+      }
+
+      function handleTap(event) {
+        event.preventDefault();
+        if (state === "ready" || state === "over") {
+          startGame();
+        }
+        hop();
+        canvas.focus({ preventScroll: true });
+      }
+
+      function handleKey(event) {
+        if (event.code === "Space" || event.code === "ArrowUp" || event.code === "Enter") {
+          event.preventDefault();
+          if (state === "ready" || state === "over") {
+            startGame();
+          }
+          hop();
+        }
+      }
+
+      function endGame() {
+        state = "over";
+        best = Math.max(best, score);
+        try {
+          localStorage.setItem("sky-hop-best", String(best));
+        } catch {
+          // The current run still works when browser storage is unavailable.
+        }
+        announcement.textContent = `Flight over. Score ${score}. Best ${best}. Tap to fly again.`;
+      }
+
+      function addObstacle() {
+        const obstacleWidth = 34 + Math.random() * 25;
+        const obstacleHeight = 38 + Math.random() * 31;
+        obstacles.push({
+          x: width + obstacleWidth,
+          width: obstacleWidth,
+          height: obstacleHeight,
+          tint: Math.random()
+        });
+        spawnIn = 1.05 + Math.random() * 0.42;
+      }
+
+      function update(delta) {
+        if (state !== "playing") {
+          return;
+        }
+
+        elapsed += delta;
+        cloudDrift += delta * (170 + Math.min(elapsed * 2, 100));
+        plane.velocity -= gravity * delta;
+        plane.height += plane.velocity * delta;
+        if (plane.height < 0) {
+          plane.height = 0;
+          plane.velocity = 0;
+        }
+
+        const speed = 230 + Math.min(elapsed * 3, 125);
+        spawnIn -= delta;
+        if (spawnIn <= 0) {
+          addObstacle();
+        }
+
+        const planeRect = {
+          left: plane.x - 25,
+          right: plane.x + 25,
+          bottom: groundY - 35 - plane.height + 13
+        };
+
+        for (let index = obstacles.length - 1; index >= 0; index -= 1) {
+          const obstacle = obstacles[index];
+          obstacle.x -= speed * delta;
+          const obstacleTop = groundY - obstacle.height;
+          const overlaps = planeRect.right > obstacle.x + 5
+            && planeRect.left < obstacle.x + obstacle.width - 5
+            && planeRect.bottom > obstacleTop + 4;
+
+          if (overlaps) {
+            endGame();
+            break;
+          }
+
+          if (!obstacle.counted && obstacle.x + obstacle.width < plane.x - 24) {
+            obstacle.counted = true;
+            score += 1;
+            announcement.textContent = `Score ${score}.`;
+          }
+          if (obstacle.x + obstacle.width < -5) {
+            obstacles.splice(index, 1);
+          }
+        }
+      }
+
+      function drawCloud(x, y, size) {
+        context.fillStyle = "rgba(255, 255, 255, 0.78)";
+        context.beginPath();
+        context.ellipse(x, y, size * 1.05, size * 0.36, 0, 0, Math.PI * 2);
+        context.ellipse(x - size * 0.4, y - size * 0.12, size * 0.46, size * 0.42, 0, 0, Math.PI * 2);
+        context.ellipse(x + size * 0.08, y - size * 0.25, size * 0.57, size * 0.55, 0, 0, Math.PI * 2);
+        context.ellipse(x + size * 0.48, y - size * 0.08, size * 0.44, size * 0.38, 0, 0, Math.PI * 2);
+        context.fill();
+      }
+
+      function drawPlane(x, y) {
+        context.save();
+        context.translate(x, y);
+
+        context.fillStyle = "rgba(35, 83, 106, 0.14)";
+        context.beginPath();
+        context.ellipse(0, 22, 30, 5, 0, 0, Math.PI * 2);
+        context.fill();
+
+        context.fillStyle = "#ffca62";
+        context.beginPath();
+        context.moveTo(-26, -1);
+        context.lineTo(-42, -12);
+        context.lineTo(-40, 4);
+        context.lineTo(-29, 8);
+        context.closePath();
+        context.fill();
+
+        context.fillStyle = "#f36f56";
+        context.beginPath();
+        context.moveTo(-17, -4);
+        context.lineTo(1, -24);
+        context.lineTo(12, -23);
+        context.lineTo(6, -3);
+        context.closePath();
+        context.fill();
+        context.beginPath();
+        context.moveTo(-13, 3);
+        context.lineTo(3, 17);
+        context.lineTo(15, 17);
+        context.lineTo(7, 0);
+        context.closePath();
+        context.fill();
+
+        context.fillStyle = "#fff8e9";
+        context.beginPath();
+        context.moveTo(-35, 0);
+        context.quadraticCurveTo(-30, -10, -13, -10);
+        context.lineTo(20, -8);
+        context.quadraticCurveTo(35, -7, 44, -1);
+        context.lineTo(37, 5);
+        context.lineTo(-21, 8);
+        context.quadraticCurveTo(-32, 7, -35, 0);
+        context.fill();
+
+        context.fillStyle = "#3e98b9";
+        context.beginPath();
+        context.ellipse(15, -3, 8, 5, -0.12, 0, Math.PI * 2);
+        context.fill();
+
+        context.strokeStyle = "#35586b";
+        context.lineWidth = 2.5;
+        context.beginPath();
+        context.moveTo(44, -1);
+        context.lineTo(49, -1);
+        context.moveTo(48, -9);
+        context.lineTo(48, 7);
+        context.stroke();
+        context.restore();
+      }
+
+      function drawIsland(obstacle) {
+        const left = obstacle.x;
+        const top = groundY - obstacle.height;
+        const colors = obstacle.tint > 0.5
+          ? ["#b77d66", "#96624f"]
+          : ["#d59a68", "#ad7354"];
+        context.fillStyle = colors[0];
+        context.beginPath();
+        context.moveTo(left, groundY);
+        context.lineTo(left + obstacle.width * 0.13, top + obstacle.height * 0.34);
+        context.lineTo(left + obstacle.width * 0.37, top + obstacle.height * 0.2);
+        context.lineTo(left + obstacle.width * 0.52, top);
+        context.lineTo(left + obstacle.width * 0.71, top + obstacle.height * 0.24);
+        context.lineTo(left + obstacle.width * 0.91, top + obstacle.height * 0.32);
+        context.lineTo(left + obstacle.width, groundY);
+        context.closePath();
+        context.fill();
+
+        context.fillStyle = colors[1];
+        context.beginPath();
+        context.moveTo(left + obstacle.width * 0.52, top);
+        context.lineTo(left + obstacle.width * 0.71, top + obstacle.height * 0.24);
+        context.lineTo(left + obstacle.width * 0.56, top + obstacle.height * 0.2);
+        context.lineTo(left + obstacle.width * 0.4, top + obstacle.height * 0.48);
+        context.closePath();
+        context.fill();
+      }
+
+      function drawHud() {
+        const top = Math.max(46, window.visualViewport ? window.visualViewport.offsetTop + 20 : 20);
+        context.fillStyle = "rgba(255, 255, 255, 0.7)";
+        context.beginPath();
+        context.roundRect(16, top, 112, 62, 18);
+        context.fill();
+
+        context.fillStyle = "#45677b";
+        context.font = "700 11px system-ui, sans-serif";
+        context.textAlign = "left";
+        context.fillText("ISLANDS", 31, top + 22);
+        context.fillStyle = "#17364b";
+        context.font = "800 25px system-ui, sans-serif";
+        context.fillText(String(score).padStart(2, "0"), 30, top + 49);
+
+        context.textAlign = "right";
+        context.fillStyle = "rgba(255, 255, 255, 0.82)";
+        context.font = "700 13px system-ui, sans-serif";
+        context.fillText(`BEST  ${String(best).padStart(2, "0")}`, width - 20, top + 20);
+      }
+
+      function drawOverlay(title, subtitle, hint) {
+        context.fillStyle = "rgba(17, 47, 67, 0.13)";
+        context.fillRect(0, 0, width, height);
+
+        const panelWidth = Math.min(330, width - 36);
+        const panelHeight = 210;
+        const panelX = (width - panelWidth) / 2;
+        const panelY = Math.max(groundY * 0.24, (height - panelHeight) * 0.42);
+
+        context.fillStyle = "rgba(255, 252, 242, 0.94)";
+        context.beginPath();
+        context.roundRect(panelX, panelY, panelWidth, panelHeight, 28);
+        context.fill();
+
+        drawPlane(width / 2, panelY + 47);
+        context.textAlign = "center";
+        context.fillStyle = "#17364b";
+        context.font = "800 31px system-ui, sans-serif";
+        context.fillText(title, width / 2, panelY + 100);
+        context.fillStyle = "#557487";
+        context.font = "600 15px system-ui, sans-serif";
+        context.fillText(subtitle, width / 2, panelY + 131);
+        context.fillStyle = "#e66d50";
+        context.font = "800 14px system-ui, sans-serif";
+        context.fillText(hint, width / 2, panelY + 171);
+      }
+
+      function draw() {
+        if (!width || !height) {
+          return;
+        }
+
+        const sky = context.createLinearGradient(0, 0, 0, height);
+        sky.addColorStop(0, "#83d0f0");
+        sky.addColorStop(0.72, "#d5f1f5");
+        sky.addColorStop(1, "#f7e9c9");
+        context.fillStyle = sky;
+        context.fillRect(0, 0, width, height);
+
+        context.fillStyle = "rgba(255, 241, 184, 0.7)";
+        context.beginPath();
+        context.arc(width * 0.78, height * 0.19, Math.min(38, width * 0.1), 0, Math.PI * 2);
+        context.fill();
+
+        for (const cloud of clouds) {
+          const range = width + cloud.size * 3;
+          const x = ((cloud.x - cloudDrift * cloud.speed) % range + range) % range - cloud.size;
+          drawCloud(x, cloud.y, cloud.size);
+        }
+
+        const ridgeY = groundY + 8;
+        context.fillStyle = "#a9d8bd";
+        context.beginPath();
+        context.moveTo(0, ridgeY);
+        for (let x = 0; x <= width + 60; x += 60) {
+          const wave = Math.sin((x + cloudDrift * 0.25) / 95) * 13;
+          context.lineTo(x, ridgeY + wave - 15);
+        }
+        context.lineTo(width, height);
+        context.lineTo(0, height);
+        context.closePath();
+        context.fill();
+
+        context.fillStyle = "#6db68e";
+        context.fillRect(0, groundY, width, height - groundY);
+        context.fillStyle = "#4d9d79";
+        context.fillRect(0, groundY, width, 8);
+        context.fillStyle = "rgba(255, 255, 255, 0.28)";
+        const dashOffset = cloudDrift % 54;
+        for (let x = -dashOffset; x < width; x += 54) {
+          context.fillRect(x, groundY + 24, 25, 4);
+        }
+
+        for (const obstacle of obstacles) {
+          drawIsland(obstacle);
+        }
+
+        drawPlane(plane.x, groundY - 35 - plane.height);
+
+        if (state === "playing") {
+          drawHud();
+        } else if (state === "ready") {
+          drawOverlay("SKY HOP", "Hop over the rocky islands", "TAP ANYWHERE TO FLY");
+        } else {
+          drawHud();
+          drawOverlay("NICE FLIGHT!", `You cleared ${score} island${score === 1 ? "" : "s"}`, `BEST ${best}  ·  TAP TO TRY AGAIN`);
+        }
+      }
+
+      function frame(timestamp) {
+        if (!lastFrame) {
+          lastFrame = timestamp;
+        }
+        const delta = Math.min((timestamp - lastFrame) / 1000, 0.04);
+        lastFrame = timestamp;
+        update(delta);
+        draw();
+        animationFrame = window.requestAnimationFrame(frame);
+      }
+
+      canvas.addEventListener("pointerdown", handleTap, { passive: false });
+      canvas.addEventListener("keydown", handleKey);
+      window.addEventListener("resize", resize);
+      window.addEventListener("orientationchange", resize);
+      resize();
+      makeClouds();
+      animationFrame = window.requestAnimationFrame(frame);
+
+      window.addEventListener("pagehide", () => {
+        window.cancelAnimationFrame(animationFrame);
+      }, { once: true });
+    })();
+  </script>
+</body>
+</html>

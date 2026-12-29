@@ -235,6 +235,24 @@
         context.fill();
       }
 
+      function drawTrees() {
+        const spacing = 80;
+        const offset = cloudDrift * 0.55;
+        const firstTree = Math.floor(offset / spacing);
+
+        for (let index = 0; index * spacing - offset % spacing < width + 30; index += 1) {
+          const x = index * spacing - offset % spacing;
+          const size = 22 + ((firstTree + index) % 3) * 5;
+
+          context.fillStyle = "#819c78";
+          context.fillRect(x - 3, groundY - size * 0.65, 6, size * 0.65);
+          context.fillStyle = "#78b292";
+          context.beginPath();
+          context.ellipse(x, groundY - size, size * 0.6, size * 0.8, 0, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
+
       function drawPlane(x, y) {
         context.save();
         context.translate(x, y);
@@ -407,6 +425,8 @@
         context.lineTo(0, height);
         context.closePath();
         context.fill();
+
+        drawTrees();
 
         context.fillStyle = "#6db68e";
         context.fillRect(0, groundY, width, height - groundY);

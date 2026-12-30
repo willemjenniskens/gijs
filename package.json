@@ -1,0 +1,7 @@
+{
+  "name": "sky-hop",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -46,6 +46,23 @@
       outline: none;
     }
 
+    #play-again {
+      position: absolute;
+      transform: translateX(-50%);
+      border: 0;
+      border-radius: 18px;
+      padding: 9px 22px;
+      background: #e66d50;
+      color: white;
+      font: 800 14px system-ui, sans-serif;
+      cursor: pointer;
+    }
+
+    #play-again:focus-visible {
+      outline: 3px solid #17364b;
+      outline-offset: 3px;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -62,40 +79,35 @@
 <body>
   <canvas id="game" tabindex="0" role="application" aria-label="Sky Hop airplane game. Tap to collect coins and avoid rocky islands and flying birds."></canvas>
   <p id="announcement" class="sr-only" aria-live="polite">Sky Hop. Tap anywhere to start and hop.</p>
+  <button id="play-again" type="button" hidden>Play again</button>
+  <script src="game-logic.js"></script>
   <script>
     (() => {
       "use strict";
 
+      const gameLogic = window.SkyHopGameLogic;
       const canvas = document.querySelector("#game");
       const context = canvas.getContext("2d");
       const announcement = document.querySelector("#announcement");
-      const plane = { x: 0, height: 0, velocity: 0 };
-      const obstacles = [];
-      const coins = [];
+      const playAgain = document.querySelector("#play-again");
+      const game = gameLogic.createRunState();
+      const plane = game.plane;
+      const obstacles = game.obstacles;
+      const coins = game.coins;
       const clouds = [];
-      const silverNames = ["Fiene", "Gijs", "Eef"];
       const coinRadius = 24;
-      const jumpVelocity = 560;
-      const gravity = 1450;
       let width = 0;
       let height = 0;
       let groundY = 0;
-      let state = "ready";
-      let score = 0;
-      let coinPoints = 0;
       let best = 0;
-      let elapsed = 0;
       let lastFrame = 0;
-      let spawnIn = 1.15;
-      let spawnCount = 0;
-      let coinSpawnIn = 1.5;
       let cloudDrift = 0;
       let animationFrame = 0;
       let audioContext;
       let audioUnavailable = false;
 
       try {
-        best = Number(localStorage.getItem("sky-hop-best")) || 0;
+        best = Number(localStorage.getItem("sky-hop-best-total")) || 0;
       } catch {
         best = 0;
       }
@@ -125,22 +137,13 @@
       }
 
       function startGame() {
-        state = "playing";
-        score = 0;
-        coinPoints = 0;
-        elapsed = 0;
-        spawnIn = 1.05;
-        spawnCount = 0;
-        coinSpawnIn = 1.5;
-        obstacles.length = 0;
-        coins.length = 0;
-        plane.height = 0;
-        plane.velocity = 0;
+        gameLogic.startRun(game);
+        playAgain.hidden = true;
         announcement.textContent = "Flight started. Collect coins and avoid the rocky islands and flying birds.";
       }
 
       function hop() {
-        plane.velocity = jumpVelocity;
+        gameLogic.hop(plane);
       }
 
       function enableAudio() {
@@ -198,8 +201,11 @@
 
       function handleTap(event) {
         event.preventDefault();
+        if (game.state === "over") {
+          return;
+        }
         enableAudio();
-        if (state === "ready" || state === "over") {
+        if (game.state === "ready") {
           startGame();
         }
         hop();
@@ -209,8 +215,11 @@
       function handleKey(event) {
         if (event.code === "Space" || event.code === "ArrowUp" || event.code === "Enter") {
           event.preventDefault();
+          if (game.state === "over") {
+            return;
+          }
           enableAudio();
-          if (state === "ready" || state === "over") {
+          if (game.state === "ready") {
             startGame();
           }
           hop();
@@ -218,19 +227,21 @@
       }
 
       function endGame() {
-        state = "over";
-        best = Math.max(best, score);
+        gameLogic.finishRun(game);
+        const total = gameLogic.totalScore(game);
+        best = Math.max(best, total);
         try {
-          localStorage.setItem("sky-hop-best", String(best));
+          localStorage.setItem("sky-hop-best-total", String(best));
         } catch {
           // The current run still works when browser storage is unavailable.
         }
-        announcement.textContent = `Flight over. ${score} island${score === 1 ? "" : "s"}, ${coinPoints} coin point${coinPoints === 1 ? "" : "s"}. Best ${best} islands. Tap to fly again.`;
+        announcement.textContent = `Flight over. Score ${total}: ${game.score} islands and ${game.coinPoints} coin points. High score ${best}. Select Play again to start a new game.`;
+        playAgain.hidden = false;
       }
 
       function addObstacle() {
-        spawnCount += 1;
-        if (spawnCount % 3 === 0) {
+        game.spawnCount += 1;
+        if (game.spawnCount % 3 === 0) {
           const maxAltitude = Math.max(70, Math.min(200, groundY - 30));
           const minAltitude = Math.min(100, maxAltitude);
           obstacles.push({
@@ -250,7 +261,7 @@
             tint: Math.random()
           });
         }
-        spawnIn = 1.05 + Math.random() * 0.42;
+        game.spawnIn = 1.05 + Math.random() * 0.42;
       }
 
       function altitudeY(item) {
@@ -261,40 +272,32 @@
         const gold = Math.random() < 1 / 6;
         const maxAltitude = Math.max(50, Math.min(250, groundY - coinRadius - 5));
         const minAltitude = Math.min(80, maxAltitude);
+        const name = gold ? "Willem" : gameLogic.silverCoinNames[Math.floor(Math.random() * gameLogic.silverCoinNames.length)];
         coins.push({
           x: width + coinRadius,
           altitude: minAltitude + Math.random() * (maxAltitude - minAltitude),
-          name: gold ? "Willem" : silverNames[Math.floor(Math.random() * silverNames.length)],
-          value: gold ? 5 : 1
+          name,
+          value: gameLogic.coinValue(name)
         });
-        coinSpawnIn = 2 + Math.random();
+        game.coinSpawnIn = 2 + Math.random();
       }
 
       function update(delta) {
-        if (state !== "playing") {
+        if (game.state !== "playing") {
           return;
         }
 
-        elapsed += delta;
-        cloudDrift += delta * (170 + Math.min(elapsed * 2, 100));
-        plane.velocity -= gravity * delta;
-        plane.height += plane.velocity * delta;
-        const maxHeight = Math.max(0, groundY - 35 - 24);
-        if (plane.height < 0) {
-          plane.height = 0;
-          plane.velocity = 0;
-        } else if (plane.height > maxHeight) {
-          plane.height = maxHeight;
-          plane.velocity = Math.min(plane.velocity, 0);
-        }
+        game.elapsed += delta;
+        cloudDrift += delta * (170 + Math.min(game.elapsed * 2, 100));
+        gameLogic.updatePlane(plane, delta, groundY);
 
-        const speed = 230 + Math.min(elapsed * 3, 125);
-        spawnIn -= delta;
-        if (spawnIn <= 0) {
+        const speed = 230 + Math.min(game.elapsed * 3, 125);
+        game.spawnIn -= delta;
+        if (game.spawnIn <= 0) {
           addObstacle();
         }
-        coinSpawnIn -= delta;
-        if (coinSpawnIn <= 0) {
+        game.coinSpawnIn -= delta;
+        if (game.coinSpawnIn <= 0) {
           addCoin();
         }
 
@@ -310,20 +313,22 @@
           obstacle.x -= speed * delta;
           const obstacleTop = obstacle.type === "bird" ? altitudeY(obstacle) - 10 : groundY - obstacle.height + 4;
           const obstacleBottom = obstacle.type === "bird" ? altitudeY(obstacle) + 10 : groundY;
-          const overlaps = planeRect.right > obstacle.x + 5
-            && planeRect.left < obstacle.x + obstacle.width - 5
-            && planeRect.bottom > obstacleTop
-            && planeRect.top < obstacleBottom;
+          const obstacleRect = {
+            left: obstacle.x + 5,
+            right: obstacle.x + obstacle.width - 5,
+            top: obstacleTop,
+            bottom: obstacleBottom
+          };
 
-          if (overlaps) {
+          if (gameLogic.hitObstacle(game, planeRect, obstacleRect)) {
             endGame();
             return;
           }
 
           if (obstacle.type === "island" && !obstacle.counted && obstacle.x + obstacle.width < plane.x - 24) {
             obstacle.counted = true;
-            score += 1;
-            announcement.textContent = `Score ${score}.`;
+            game.score += 1;
+            announcement.textContent = `Score ${game.score}.`;
           }
           if (obstacle.x + obstacle.width < -5) {
             obstacles.splice(index, 1);
@@ -334,15 +339,17 @@
           const coin = coins[index];
           coin.x -= speed * delta;
           const y = altitudeY(coin);
-          const overlaps = planeRect.right > coin.x - coinRadius
-            && planeRect.left < coin.x + coinRadius
-            && planeRect.bottom > y - coinRadius
-            && planeRect.top < y + coinRadius;
+          const coinRect = {
+            left: coin.x - coinRadius,
+            right: coin.x + coinRadius,
+            top: y - coinRadius,
+            bottom: y + coinRadius
+          };
 
-          if (overlaps) {
-            coinPoints += coin.value;
+          if (gameLogic.rectanglesOverlap(planeRect, coinRect)) {
+            gameLogic.collectCoin(game, coin);
             coins.splice(index, 1);
-            announcement.textContent = `${coin.name} coin collected. ${coinPoints} coin point${coinPoints === 1 ? "" : "s"}.`;
+            announcement.textContent = `${coin.name} coin collected. ${game.coinPoints} coin point${game.coinPoints === 1 ? "" : "s"}.`;
             playCoinSound();
           } else if (coin.x + coinRadius < 0) {
             coins.splice(index, 1);
@@ -470,7 +477,7 @@
       function drawBird(bird) {
         const x = bird.x + bird.width / 2;
         const y = altitudeY(bird);
-        const wingHeight = 6 + Math.sin(elapsed * 12) * 5;
+        const wingHeight = 6 + Math.sin(game.elapsed * 12) * 5;
 
         context.fillStyle = "#426475";
         context.beginPath();
@@ -515,7 +522,7 @@
         context.fillText(coin.name, coin.x, y);
 
         if (gold) {
-          const shine = 3 + (Math.sin(elapsed * 6) + 1) * 2;
+          const shine = 3 + (Math.sin(game.elapsed * 6) + 1) * 2;
           context.strokeStyle = "#fff8d5";
           context.lineWidth = 2;
           context.beginPath();
@@ -541,7 +548,7 @@
         context.fillText("ISLANDS", 31, top + 22);
         context.fillStyle = "#17364b";
         context.font = "800 25px system-ui, sans-serif";
-        context.fillText(String(score).padStart(2, "0"), 30, top + 49);
+        context.fillText(String(game.score).padStart(2, "0"), 30, top + 49);
 
         context.fillStyle = "rgba(255, 255, 255, 0.7)";
         context.beginPath();
@@ -552,15 +559,15 @@
         context.fillText("COIN POINTS", 31, top + 92);
         context.fillStyle = "#17364b";
         context.font = "800 25px system-ui, sans-serif";
-        context.fillText(String(coinPoints).padStart(2, "0"), 30, top + 119);
+        context.fillText(String(game.coinPoints).padStart(2, "0"), 30, top + 119);
 
         context.textAlign = "right";
         context.fillStyle = "rgba(255, 255, 255, 0.82)";
         context.font = "700 13px system-ui, sans-serif";
-        context.fillText(`BEST ISLANDS  ${String(best).padStart(2, "0")}`, width - 20, top + 20);
+        context.fillText(`HIGH SCORE  ${String(best).padStart(2, "0")}`, width - 20, top + 20);
       }
 
-      function drawOverlay(title, subtitle, hint) {
+      function drawOverlay(title, subtitle, hint, showRestart = false) {
         context.fillStyle = "rgba(17, 47, 67, 0.13)";
         context.fillRect(0, 0, width, height);
 
@@ -584,7 +591,11 @@
         context.fillText(subtitle, width / 2, panelY + 131, panelWidth - 24);
         context.fillStyle = "#e66d50";
         context.font = "800 14px system-ui, sans-serif";
-        context.fillText(hint, width / 2, panelY + 171, panelWidth - 24);
+        context.fillText(hint, width / 2, panelY + (showRestart ? 151 : 171), panelWidth - 24);
+        if (showRestart) {
+          playAgain.style.left = `${width / 2}px`;
+          playAgain.style.top = `${panelY + 163}px`;
+        }
       }
 
       function draw() {
@@ -649,13 +660,13 @@
 
         drawPlane(plane.x, groundY - 35 - plane.height);
 
-        if (state === "playing") {
+        if (game.state === "playing") {
           drawHud();
-        } else if (state === "ready") {
+        } else if (game.state === "ready") {
           drawOverlay("SKY HOP", "Collect coins and avoid obstacles", "TAP ANYWHERE TO FLY");
         } else {
           drawHud();
-          drawOverlay("NICE FLIGHT!", `Coins: ${coinPoints} points · Islands: ${score}`, `BEST ISLANDS ${best}  ·  TAP TO TRY AGAIN`);
+          drawOverlay("NICE FLIGHT!", `SCORE ${gameLogic.totalScore(game)}  ·  HIGH SCORE ${best}`, `ISLANDS ${game.score} + COINS ${game.coinPoints}`, true);
         }
       }
 
@@ -672,6 +683,12 @@
 
       canvas.addEventListener("pointerdown", handleTap, { passive: false });
       canvas.addEventListener("keydown", handleKey);
+      playAgain.addEventListener("click", () => {
+        enableAudio();
+        startGame();
+        hop();
+        canvas.focus({ preventScroll: true });
+      });
       window.addEventListener("resize", resize);
       window.addEventListener("orientationchange", resize);
       resize();
